@@ -78,8 +78,11 @@ export interface ListPostsParams {
   status?: string;
   categoryId?: number;
   authorId?: number;
-  /** ISO-8601; posts on or after this date. */
+  /** ISO-8601; posts strictly after this stamp. */
   after?: string;
+  /** ISO-8601; posts strictly before this stamp — the upper edge of a custom
+   *  window. On the fast path this needs fast-api ≥ 1.8.5; see readPosts(). */
+  before?: string;
   /** Sort field. Defaults to "date" (newest first). */
   orderby?: "date" | "modified";
 }
@@ -132,6 +135,7 @@ export async function listPosts(params: ListPostsParams = {}, token?: string): P
       categories: params.categoryId,
       author: params.authorId,
       after: params.after,
+      before: params.before,
       orderby: params.orderby ?? "date",
       order: "desc",
       _fields: "id,date,modified,slug,status,type,title,author,categories,tags,featured_media,_links,_embedded",
@@ -207,6 +211,7 @@ export async function listPostsFast(params: ListPostsParams = {}, token?: string
       category: params.categoryId,
       author: params.authorId,
       after: params.after,
+      before: params.before,
       orderby: params.orderby ?? "date",
     },
     { token },
@@ -224,15 +229,46 @@ export async function listPostsFast(params: ListPostsParams = {}, token?: string
 }
 
 /**
+ * Whether the LIVE fast.php honours `before` on ?r=posts. It arrived in
+ * fast-api 1.8.5 (2026-09-08) and the plugin is hand-uploaded, so until the
+ * owner has put 1.8.5 on the site the deployed copy silently IGNORES the
+ * parameter (unknown params are dropped, not refused) — a custom range would
+ * come back unbounded at the top and look perfectly plausible. Flip this to
+ * true only after ?r=posts and wp/v2/posts have been diffed for the same
+ * window (total + first/last ids); until then a read that carries `before`
+ * goes straight to WP REST, ~4s a page. Slow, never wrong.
+ */
+const FAST_POSTS_BEFORE_SUPPORTED = false;
+
+/**
  * The read the admin should call: fast path first, WP REST if it is unavailable.
  * Both return the identical PostListResult shape, so callers never branch.
  */
 export function readPosts(params: ListPostsParams = {}, token?: string): Promise<PostListResult> {
+  if (params.before && !FAST_POSTS_BEFORE_SUPPORTED) return listPosts(params, token);
   return withRestFallback(
     "posts",
     () => listPostsFast(params, token),
     () => listPosts(params, token),
   );
+}
+
+/**
+ * ONE post's real permalink, as WordPress computed it — category path and
+ * Custom Permalinks override included — for the Articles list's View / Copy
+ * URL row actions. Always core REST: the list's own rows come from fast.php,
+ * which runs under SHORTINIT (no rewrite rules, no plugins) and structurally
+ * cannot compute one. Costs the host's fixed ~4s bootstrap like any core
+ * call, paid once per row the user actually rests on rather than for every
+ * row of every page. `link` is "" when WordPress returned none.
+ */
+export async function getPostPermalink(id: number, token?: string): Promise<{ link: string; status: string } | null> {
+  const { data } = await adminFetch<{ id: number; link?: string; status: string }>(`/wp/v2/posts/${id}`, {
+    token,
+    query: { _fields: "id,link,status" },
+  });
+  if (!data?.id) return null;
+  return { link: data.link ?? "", status: data.status };
 }
 
 /**

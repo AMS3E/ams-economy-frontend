@@ -14,12 +14,13 @@ import { logoutAction } from "@/lib/auth/actions";
 import { DEFAULT_STATUSES, type DashRangeSpec } from "./constants";
 import type { PostListResult } from "./posts";
 import type { DashboardData } from "./dashboard";
+import type { ProgramStats } from "./dashboard-programs";
+import type { DayBreakdown, DayKind } from "./dashboard-day";
 import type { CategoryNode } from "./categories";
-import type { AuthorOption, UserListResult } from "./users";
+import type { AuthorOption } from "./users";
 import type { ProgramItem } from "./programs";
 import type { MediaListResult } from "./media";
 import type { TagListResult } from "./tags";
-import type { RoleInfo } from "./roles";
 
 /** The Articles list's filter state, normalized (status always set — the
  *  screen defaults it to DEFAULT_STATUSES) so one logical view maps to one
@@ -33,21 +34,20 @@ export interface PostListFilters {
   date: string;
 }
 
-export interface UserListFilters {
-  page: number;
-  q: string;
-  role: string;
-}
-
 export interface MediaListFilters {
   page: number;
   q: string;
   type: string;
+  /** Files per page: whole rows of the grid (MediaScreen works it out from
+   *  the column count, 2026-11-11). 0 = not measured yet, nothing fetched. */
+  perPage: number;
 }
 
 export interface TagListFilters {
   page: number;
   q: string;
+  /** "used" (default) | "name" | "least" — see TagSort. */
+  sort: string;
 }
 
 /** BFF payloads: the server result + when it was actually pulled from
@@ -55,7 +55,8 @@ export interface TagListFilters {
  *  SERVER cache hit would otherwise read "just now" for data up to 30min old). */
 export type PostsPayload = PostListResult & { fetchedAt: number };
 export type DashboardPayload = DashboardData & { fetchedAt: number };
-export type UsersPayload = UserListResult & { fetchedAt: number };
+export type ProgramStatsPayload = ProgramStats & { fetchedAt: number };
+export type DayBreakdownPayload = DayBreakdown & { fetchedAt: number };
 export type MediaPayload = MediaListResult & { fetchedAt: number };
 export type TagsPayload = TagListResult & { fetchedAt: number };
 export interface CategoriesPayload {
@@ -70,30 +71,27 @@ export interface ProgramsPayload {
   items: ProgramItem[];
   fetchedAt: number;
 }
-export interface RolesPayload {
-  items: RoleInfo[];
-  fetchedAt: number;
-}
 
 export const adminKeys = {
   /** Prefixes matching every page/filter of a resource — invalidation targets. */
   postsRoot: ["admin", "posts"] as const,
-  usersRoot: ["admin", "users"] as const,
   mediaRoot: ["admin", "media"] as const,
   tagsRoot: ["admin", "tags"] as const,
 
   posts: (f: PostListFilters) => ["admin", "posts", f] as const,
-  users: (f: UserListFilters) => ["admin", "users", f] as const,
   media: (f: MediaListFilters) => ["admin", "media", f] as const,
   tags: (f: TagListFilters) => ["admin", "tags", f] as const,
   /** Every range of the dashboard — what Refresh invalidates. */
   dashboardRoot: ["admin", "dashboard"] as const,
   dashboard: (range: DashRangeSpec) =>
     ["admin", "dashboard", typeof range === "number" ? range : `${range.from}_${range.to}`] as const,
+  /** Under dashboardRoot on purpose: the screen's Refresh reloads both halves. */
+  dashboardPrograms: (range: DashRangeSpec) =>
+    ["admin", "dashboard", "programs", typeof range === "number" ? range : `${range.from}_${range.to}`] as const,
+  dashboardDay: (d: string, kind: DayKind) => ["admin", "dashboard", "day", kind, d] as const,
   categories: ["admin", "categories"] as const,
   authors: ["admin", "authors"] as const,
   programs: ["admin", "programs"] as const,
-  roles: ["admin", "roles"] as const,
   /** Per-menu: switching menus keeps each one's items cached. */
   menus: (slug: string) => ["admin", "menus", slug] as const,
 };
@@ -187,6 +185,26 @@ export function useDashboard(range: DashRangeSpec = 30) {
   return useQuery({ ...dashboardQuery(range), placeholderData: keepPreviousData });
 }
 
+export function useProgramStats(range: DashRangeSpec = 30) {
+  return useQuery({
+    queryKey: adminKeys.dashboardPrograms(range),
+    queryFn: () =>
+      bffGet<ProgramStatsPayload>(
+        `/api/admin/dashboard/programs${typeof range === "number" ? qs({ range }) : qs({ from: range.from, to: range.to })}`,
+      ),
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** One chart day's breakdown; idle until a day is picked (`d` null). */
+export function useDayBreakdown(d: string | null, kind: DayKind) {
+  return useQuery({
+    queryKey: adminKeys.dashboardDay(d ?? "", kind),
+    queryFn: () => bffGet<DayBreakdownPayload>(`/api/admin/dashboard/day${qs({ d: d ?? "", kind })}`),
+    enabled: d !== null,
+  });
+}
+
 export function useCategories() {
   return useQuery(categoriesQuery());
 }
@@ -202,33 +220,19 @@ export function usePrograms() {
   });
 }
 
-export function useRoles() {
-  return useQuery({
-    queryKey: adminKeys.roles,
-    queryFn: () => bffGet<RolesPayload>("/api/admin/roles"),
-  });
-}
-
-export function useUsersList(f: UserListFilters) {
-  return useQuery({
-    queryKey: adminKeys.users(f),
-    queryFn: () => bffGet<UsersPayload>(`/api/admin/users${qs({ page: f.page, q: f.q, role: f.role })}`),
-    placeholderData: keepPreviousData,
-  });
-}
-
 export function useMediaList(f: MediaListFilters) {
   return useQuery({
     queryKey: adminKeys.media(f),
-    queryFn: () => bffGet<MediaPayload>(`/api/admin/media${qs({ page: f.page, q: f.q, type: f.type })}`),
+    queryFn: () => bffGet<MediaPayload>(`/api/admin/media${qs({ page: f.page, q: f.q, type: f.type, per: f.perPage })}`),
     placeholderData: keepPreviousData,
+    enabled: f.perPage > 0,
   });
 }
 
 export function useTagsList(f: TagListFilters) {
   return useQuery({
     queryKey: adminKeys.tags(f),
-    queryFn: () => bffGet<TagsPayload>(`/api/admin/tags${qs({ page: f.page, q: f.q })}`),
+    queryFn: () => bffGet<TagsPayload>(`/api/admin/tags${qs({ page: f.page, q: f.q, sort: f.sort === "used" ? "" : f.sort })}`),
     placeholderData: keepPreviousData,
   });
 }
@@ -245,9 +249,7 @@ export type ScreenKey =
   | "categories"
   | "tags"
   | "programs"
-  | "users"
   | "media"
-  | "roles"
   | "menus";
 
 export function useScreenRefresh(_screen: ScreenKey, keys: readonly (readonly unknown[])[]) {

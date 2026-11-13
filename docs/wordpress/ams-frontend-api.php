@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: AMS Frontend API
- * Description: General-purpose endpoints for the AMS Infotainment Next.js frontend (add new ones here as needed). Read-only + a standalone hero-slider embed + the homepage featured-program picker + anonymous REST commenting + per-user login tokens for authenticated writes + program custom-meta exposed to REST + skips AMS Cache's synchronous page warmer on dashboard writes (96s -> under 1s). Self-contained — deactivate/delete anytime with zero effect on anything else.
- * Version:     1.26.0
+ * Description: General-purpose endpoints for the AMS Economy Next.js frontend (add new ones here as needed). Read-only + a standalone hero-slider embed + the homepage featured-program picker + anonymous REST commenting + per-user login tokens for authenticated writes + program custom-meta exposed to REST + skips AMS Cache's synchronous page warmer on dashboard writes (96s -> under 1s). Self-contained — deactivate/delete anytime with zero effect on anything else.
+ * Version:     1.28.0
  * Author:      Soth Kimleng
  *
  * Standalone "add endpoints as needed" API file, separate from the legacy
@@ -14,6 +14,21 @@
  *        Obsok=14512, One-Minute-for-Health=14570   (&page_no= &page_size=)
  *        Since 1.5.0 each row also carries run_time + release_date, so the
  *        frontend's episode lists can print "27:29 នាទី | Added: 09.11.2022".
+ *
+ *  POST /wp-json/wp/v2/web/tv-show-seasons/delete  { tv_show, index, name }  (1.28.0)
+ *        Removes an EMPTY season from a show (anyone who may edit the show).
+ *        Refused when any episode is still in it. Later seasons move up one
+ *        place and their episodes' season index follows.
+ *
+ *  GET /wp-json/wp/v2/web/my-stats                       your own numbers (1.27.0)
+ *        Signed-in user only (X-AMS-Token): published / drafts / this month,
+ *        the summed views of your published articles, the date you joined.
+ *        The dashboard's Profile page reads this.
+ *
+ *  GET /wp-json/wp/v2/web/tv-show-seasons?tv_show=<id>   a show's seasons (1.26.0)
+ *        The names in wp-admin's Seasons & Episodes box, and which season each
+ *        published episode sits in. The dashboard's season tabs and the
+ *        episode dialog's season picker read this.
  *
  *  GET /wp-json/wp/v2/web/episode?id=<id>                 one episode, in full
  *        Video source, run time, release date, parent show + season name — all
@@ -41,8 +56,20 @@
  *        X-AMS-Token identifies. The frontend calls it to re-validate a stored
  *        session and refresh role gating. 401 when the token is missing/expired.
  *
+ *  POST /wp-json/wp/v2/web/cache/flush                     empty ALL of AMS Cache (1.25.0)
+ *        For the dashboard's Menus screen: the program strip is in the header
+ *        of every page, so no per-page purge can reach it. Needs
+ *        edit_theme_options, the same wall WordPress puts on menu edits. The
+ *        same as the admin bar's "Clear Cache"; the first visit to each page
+ *        then pays one cold render.
+ *
+ *  (1.25.0, no endpoint) A program SAVED FROM THE DASHBOARD (core REST, post
+ *        type movie) that has no Custom Permalinks address gets
+ *        `program/<slug>`, like every program made in wp-admin, instead of
+ *        WordPress's built-in /movie/<slug>/. See ams_afa_program_address().
+ *
  *  POST /wp-json/wp/v2/web/cache/purge  { post_id }        refresh AMS Cache (1.10.0, rebuilt 1.17.0;
- *                                                          1.24.3 purges the article's LIVE path after
+ *                                                          1.23.0 purges the article's LIVE path after
  *                                                          an unpublish/reschedule/trash too)
  *        Deletes the WordPress site's OWN cached HTML for the pages a post
  *        appears on: its page, the homepage, its category/tag archives, AND
@@ -77,21 +104,19 @@
  *        dashboard's article editor had no way to render the dropdown without
  *        hardcoding sixteen theme filenames. Gated on edit_posts.
  *
- *  POST /wp-json/wp/v2/web/post-placeholder           a new article's id (1.25.0)
+ *  POST /wp-json/wp/v2/web/post-placeholder           a new article's id (1.24.0)
  *        Creates WordPress's own empty placeholder — an `auto-draft`, the same
  *        row wp-admin's "Add New" inserts before anyone types — and answers
  *        { status, data: { id, post_status } }. The dashboard's article editor
  *        asks for it the moment New Article opens, so every save it ever makes
  *        is an update to a known id: no create can be lost in flight and
  *        retried into a same-title duplicate (the 2026-09-22 investigation —
- *        see ams_afa_create_post_placeholder; ported from infotainment's afa
- *        1.24.0, S59). The placeholder is invisible (internal status; the
- *        Articles list and counts read publish/future/draft/pending only) and
- *        WordPress's daily `wp_scheduled_auto_draft_delete` removes untouched
- *        ones after seven days — WP-Cron runs here again since 2026-09-16.
- *        Gated on edit_posts; runs as the X-AMS-Token user, who becomes the
- *        author. The first real save is an ordinary REST update; its address
- *        is written by the AMS Permalink plugin, not by this file (1.26.0).
+ *        see ams_afa_create_post_placeholder). The placeholder is invisible
+ *        (internal status; the Articles list and counts read publish/future/
+ *        draft/pending only) and WordPress's daily
+ *        `wp_scheduled_auto_draft_delete` removes untouched ones after seven
+ *        days — WP-Cron runs here again since 2026-09-16. Gated on edit_posts;
+ *        runs as the X-AMS-Token user, who becomes the author.
  *
  *  GET /hero-embed[?alias=<slider alias>]                 standalone Slider
  *        Renders ONE Slider Revolution slider (no theme chrome), for embedding
@@ -118,12 +143,47 @@
  *        (ams_afa_slider_alias) rather than from a hand-kept list.
  *
  * ── Behaviour changes ────────────────────────────────────────────────────────
- *  Dashboard article permalinks (1.22.0, removed in 1.26.0): a core REST post
- *        write carrying X-AMS-Category-Permalink: 1 used to store
- *        `custom_permalink` as <deepest-category-slug>/<post-slug>, keeping no
- *        history of the address it overwrote. The AMS Permalink plugin is the
- *        site's only address writer now (it saves every old address and
- *        301-forwards it), so the header is ignored if a dashboard sends it.
+ *  ECONOMY EDITION (2026-11-13): infotainment's 1.28.0 as-is, except the
+ *        embed origins (ams_afa_embed_origins). Economy's own line ran 1.22.5
+ *        -> 1.25.0 (the article placeholder, = infotainment 1.24.0) -> 1.26.0
+ *        (dropped the category-permalink writer; infotainment never had one
+ *        left by then). From here both sites share version numbers. Dropped
+ *        from economy's 1.26.0: its partial season `position` patch (1.25.1
+ *        below does it fully) and an unused `web/episode/sync` route plus the
+ *        `ams_season_sync` field on episode writes (no dashboard ever read
+ *        either).
+ *
+ *  Delete empty season (1.28.0): the old sync created a season for any "S2"
+ *        label and nothing ever removed it once its episodes moved or went to
+ *        the trash (four shows had one). New `tv-show-seasons/delete`.
+ *
+ *  My stats (1.27.0): new read-only `web/my-stats`, nothing else changes.
+ *
+ *  Picked seasons (1.26.0): Daily Feed's 12 seasons are MONTH names with no
+ *        number in them, so the sync's "season N = the season named N, else
+ *        the Nth one" rule filed every dashboard "S2" episode under February.
+ *        The episode dialog now picks from the show's real seasons and sends
+ *        `ams_season` with the write; without a pick the label only matches a
+ *        number really in a name, and an already-filed episode stays put.
+ *        Labels like "S2:26:E555" now read as season 2 / episode 555 (was 26).
+ *
+ *  Season `position` (1.25.1): MasVideos sorts a show's `_seasons` with
+ *        array_multisort over every season's `position`. A season without one
+ *        makes the two arrays different lengths, which PHP 8 turns into a fatal
+ *        ValueError ("Array sizes are inconsistent") on EVERY load of that show:
+ *        wp-admin's TV Shows list, its edit screen, REST, the program page's
+ *        episode list. The 1.18.0 sync created seasons without `position` (and
+ *        with image_id ''), so 14450, 181312, 221840 and 229473 broke. Since
+ *        1.25.1 every sync writes position = index and image_id as an int, and a
+ *        one-time repair (option `ams_afa_seasons_repaired`) fixes shows already
+ *        saved that way, then empties AMS Cache once if it changed anything.
+ *  Season id on episodes (1.25.2): the theme's program page lists a season's
+ *        episodes with a meta_query on `_tv_show_season_id`, so an episode with
+ *        NO such row is invisible there (its own /episode/ page still works).
+ *        The sync's drift check cast the missing value to 0, so episodes in the
+ *        FIRST season (index 0) never got the row written. Fixed in the sync,
+ *        plus a one-time repair (option `ams_afa_season_ids_repaired`) that
+ *        ADDS the row only where it is missing, never changes an existing one.
  *
  *  Profile avatar (1.20.0): a writable `ams_avatar` REST field on the user
  *        object, so GET/POST wp/v2/users/me carries the dashboard's profile
@@ -141,48 +201,6 @@
  *        from — sorted by season and episode number, with the episode's
  *        `_tv_show_season_id` index kept true. Trash/delete/untrash maintain
  *        it too. See ams_afa_sync_show_seasons.
- *        1.20.2 adds an authenticated `web/episode/sync` repair endpoint so
- *        the dashboard verifies this second write explicitly instead of
- *        trusting that the insert hook ran.
- *        1.20.3 makes trash/delete reconciliation remove-only: deleting an
- *        episode cannot shift season indexes, so it no longer scans and
- *        rewrites every remaining episode before WordPress can finish trashing.
- *        1.20.4 fixes a fatal this exposed: a brand-new season entry (created
- *        the first time an episode's label names a season number the show
- *        doesn't have yet) never carried a `position` key. MasVideos's own
- *        MasVideos_TV_Show::set_seasons() runs on every read of the show —
- *        wp-admin's TV Shows list included — and does
- *        array_multisort(array_column($seasons, 'position'), SORT_ASC, $seasons);
- *        array_column() silently drops entries missing that key rather than
- *        padding them, so one seasonless entry makes the plucked column
- *        shorter than $seasons and array_multisort() fatals with "Array sizes
- *        are inconsistent" — for every row in the list, not just the show that
- *        triggered it. ams_afa_sync_show_seasons now backfills `position` on
- *        every entry unconditionally (self-healing already-corrupted shows on
- *        their next trash/create/update) and keeps it aligned with the
- *        season-number order it computes on create/update.
- *        1.20.5 primes the post-meta cache for every episode in the show
- *        before the `_tv_show_season_id` drift check, instead of one
- *        get_post_meta()/update_post_meta() round trip per episode. On a
- *        100-episode show that step alone was up to 100 uncached meta
- *        lookups per sync call — plausibly why `web/episode/sync` was still
- *        timing out for Khmer Insider even after the frontend gave it a
- *        120s deadline with one retry (240s total).
- *        1.20.6 stops making the dashboard pay for verification with a whole
- *        second HTTP round trip. `rest_after_insert_episode` already runs the
- *        reconcile inside the SAME create/update request, before the response
- *        is built — a `rest_prepare_episode` filter now reads back that
- *        already-fresh state (two cheap get_post_meta() calls, no re-run of
- *        the reconcile itself) and attaches it as `ams_season_sync` on the
- *        create/update response body. The dashboard can trust that field and
- *        skip its separate `web/episode/sync` call entirely on the common
- *        path — one whole ~4s-minimum WordPress REST round trip saved per
- *        save, more under host slowness. Falls back to the old explicit call
- *        when the field is absent (older plugin) or reports drift, so this is
- *        a pure speed win, not a safety trade — the verification is the exact
- *        same check `web/episode/sync` already did, just read for free off a
- *        request the dashboard was making anyway. See
- *        ams_afa_episode_season_status, shared by both paths.
  *
  *  Anonymous REST comments: WordPress supports anonymous commenting via the
  *        classic wp-comments-post.php but blocks it over REST by default. The
@@ -262,7 +280,7 @@ function ams_afa_hero_aliases() {
 /** Bumped on every release. Part of the embed cache key, so shipping a new
  *  version invalidates every cached frame rather than leaving stale HTML (and a
  *  stale AMS_PARENTS list) behind a deploy. */
-define( 'AMS_AFA_VERSION', '1.26.0' );
+define( 'AMS_AFA_VERSION', '1.23.0' );
 
 /** How long a rendered embed is reused server-side. The cost it avoids is a
  *  ~3.7s WordPress boot; the price is that a slider edited in wp-admin takes up
@@ -290,25 +308,17 @@ function ams_afa_embed_origins() {
     return array(
         // Production (Dokploy). Its absence is what made the live hero blank —
         // "infotainment.ams.com.kh refused to connect" — diagnosed and parked
-        // in Session 31 §5, fixed here in 1.11.0 because the popup fix below
-        // is unobservable in production while the frame itself is blocked.
-        'https://info.amscloud.cc',
-        // Production domain was renamed to eco.amscloud.cc; kept info.amscloud.cc
-        // above rather than replacing it in case anything still resolves there.
-        'https://eco.amscloud.cc',
-        // Dokploy custom domain for this economy frontend (added 1.24.2).
+        // in Session 31 §5, fixed in 1.11.0 because the popup fix below is
+        // unobservable in production while the frame itself is blocked.
+        // 1.22.0: was https://info.amscloud.cc — that domain (and its whole
+        // amscloud.cc zone) was lost 2026-09-01; the Vercel origin (dead since
+        // 2026-08-07) went with it.
+        // ECONOMY: the Dokploy dashboard and the Vercel standby (the economy
+        // edition carried both before 1.28.0; its dead amscloud.cc entries
+        // and infotainment's origins are gone).
         'https://edit.eco.ams.com.kh',
-        // `npm run dev` has run `next dev --experimental-https` since before this
-        // list existed, so local dev's real origin has always been the `https://`
-        // one below — the plain-`http://` entry never matched it. Kept rather
-        // than replaced in case some other local setup still serves over http.
-        // (1.24.1 — diagnosed from "economy.ams.com.kh refused to connect" on a
-        // /sr-embed frame in local dev.)
-        'http://localhost:3000',
-        'https://localhost:3000',
-        'https://ams-infotainment-frontend.vercel.app',
-        // Vercel preview/staging project for the economy frontend (added 1.24.0).
         'https://ams-economy-frontend.vercel.app',
+        'http://localhost:3000',
     );
 }
 
@@ -380,6 +390,275 @@ function ams_afa_get_tv_show_episodes( $request ) {
     ), 200 );
 }
 
+/* ─────────────────────────── My stats (1.27.0) ────────────────────────────── */
+
+add_action( 'rest_api_init', function () {
+    register_rest_route( 'wp/v2/web', 'my-stats', array(
+        'methods'             => 'GET',
+        'callback'            => 'ams_afa_get_my_stats',
+        // The signed-in user's OWN numbers, never anyone else's: there is no
+        // id parameter. Runs as the X-AMS-Token user (determine_current_user).
+        'permission_callback' => function () {
+            return is_user_logged_in();
+        },
+    ) );
+} );
+
+/**
+ * GET /wp-json/wp/v2/web/my-stats — the dashboard Profile page's numbers:
+ *
+ *   { published, drafts, this_month, views, registered }
+ *
+ * Articles = `post` rows by this author. drafts = draft + pending. this_month
+ * = published since the 1st of this month, site time. views = the all-time
+ * `pageviews` WordPress Popular Posts keeps per post in {prefix}popularpostsdata,
+ * summed over this author's PUBLISHED posts; null when that table isn't there
+ * (no REST route exposes it, hence this endpoint). One indexed join, but
+ * memoised 5 minutes per user anyway: drift-only numbers on a busy host.
+ * registered = account creation, ISO 8601 UTC.
+ */
+function ams_afa_get_my_stats() {
+    global $wpdb;
+    $uid = get_current_user_id();
+    $key = 'ams_afa_mystats_' . $uid;
+    $hit = get_transient( $key );
+    if ( is_array( $hit ) ) {
+        return new WP_REST_Response( array( 'status' => 'OK', 'data' => $hit ), 200 );
+    }
+
+    $month_start = ( new DateTimeImmutable( 'first day of this month midnight', wp_timezone() ) )->format( 'Y-m-d H:i:s' );
+    $row = $wpdb->get_row( $wpdb->prepare(
+        "SELECT SUM(CASE WHEN post_status = 'publish' THEN 1 ELSE 0 END) AS published,
+                SUM(CASE WHEN post_status IN ('draft','pending') THEN 1 ELSE 0 END) AS drafts,
+                SUM(CASE WHEN post_status = 'publish' AND post_date >= %s THEN 1 ELSE 0 END) AS this_month
+         FROM {$wpdb->posts}
+         WHERE post_type = 'post' AND post_author = %d",
+        $month_start,
+        $uid
+    ) );
+
+    $views = null;
+    $table = $wpdb->prefix . 'popularpostsdata';
+    if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) === $table ) {
+        $views = (int) $wpdb->get_var( $wpdb->prepare(
+            "SELECT COALESCE(SUM(d.pageviews), 0)
+             FROM {$table} d
+             INNER JOIN {$wpdb->posts} p ON p.ID = d.postid
+             WHERE p.post_author = %d AND p.post_type = 'post' AND p.post_status = 'publish'",
+            $uid
+        ) );
+    }
+
+    $user = get_userdata( $uid );
+    $reg  = ( $user && $user->user_registered && '0000-00-00 00:00:00' !== $user->user_registered ) ? strtotime( $user->user_registered . ' UTC' ) : false;
+
+    $data = array(
+        'published'  => $row ? (int) $row->published : 0,
+        'drafts'     => $row ? (int) $row->drafts : 0,
+        'this_month' => $row ? (int) $row->this_month : 0,
+        'views'      => $views,
+        'registered' => $reg ? gmdate( 'Y-m-d\TH:i:s\Z', $reg ) : '',
+    );
+    set_transient( $key, $data, 5 * MINUTE_IN_SECONDS );
+    return new WP_REST_Response( array( 'status' => 'OK', 'data' => $data ), 200 );
+}
+
+/* ─────────────────────────── TV-show seasons (1.26.0) ─────────────────────── */
+
+add_action( 'rest_api_init', function () {
+    register_rest_route( 'wp/v2/web', 'tv-show-seasons', array(
+        'methods'             => 'GET',
+        'callback'            => 'ams_afa_get_tv_show_seasons',
+        'permission_callback' => '__return_true',
+        'args'                => array(
+            'tv_show' => array(
+                'required'          => true,
+                'validate_callback' => function ( $param ) {
+                    return is_numeric( $param ) && (int) $param > 0;
+                },
+            ),
+        ),
+    ) );
+} );
+
+/**
+ * A show's seasons as wp-admin's "Seasons & Episodes" box holds them, and
+ * which season each PUBLISHED episode sits in. Read-only, nothing written.
+ *
+ *   { seasons: [ { index, name, count } ], episodes: [ [ id, index ], … ] }
+ *
+ * An episode's season is the season whose `_seasons` list holds it (what
+ * wp-admin shows); an episode in no list falls back to its
+ * `_tv_show_season_id` when that is a real index, else -1 (no season). The
+ * dashboard groups its season tabs by this instead of the "S2:E14" labels,
+ * which on Daily Feed only ever say S1/S2 while its 12 seasons are months.
+ */
+function ams_afa_get_tv_show_seasons( $request ) {
+    global $wpdb;
+    $show = (int) $request->get_param( 'tv_show' );
+    if ( 'tv_show' !== get_post_type( $show ) ) {
+        return new WP_REST_Response( array( 'status' => 'NOT_FOUND', 'data' => null ), 404 );
+    }
+
+    $seasons = maybe_unserialize( get_post_meta( $show, '_seasons', true ) );
+    $seasons = is_array( $seasons ) ? array_values( $seasons ) : array();
+
+    $member = array();
+    foreach ( $seasons as $i => $season ) {
+        $eps = ( is_array( $season ) && isset( $season['episodes'] ) && is_array( $season['episodes'] ) ) ? $season['episodes'] : array();
+        foreach ( $eps as $eid ) {
+            $eid = (int) $eid;
+            if ( $eid > 0 && ! isset( $member[ $eid ] ) ) {
+                $member[ $eid ] = $i;
+            }
+        }
+    }
+
+    $rows = $wpdb->get_results( $wpdb->prepare(
+        "SELECT p.ID, sid.meta_value AS sid
+         FROM {$wpdb->posts} p
+         INNER JOIN {$wpdb->postmeta} sh ON sh.post_id = p.ID AND sh.meta_key = '_tv_show_id' AND sh.meta_value = %s
+         LEFT JOIN {$wpdb->postmeta} sid ON sid.post_id = p.ID AND sid.meta_key = '_tv_show_season_id'
+         WHERE p.post_type = 'episode' AND p.post_status = 'publish'
+         ORDER BY p.ID DESC",
+        (string) $show
+    ) );
+
+    $total    = count( $seasons );
+    $counts   = array_fill( 0, $total, 0 );
+    $episodes = array();
+    $seen     = array();
+    foreach ( (array) $rows as $row ) {
+        $id = (int) $row->ID;
+        if ( isset( $seen[ $id ] ) ) {
+            continue;
+        }
+        $seen[ $id ] = true;
+        if ( isset( $member[ $id ] ) ) {
+            $idx = $member[ $id ];
+        } elseif ( null !== $row->sid && '' !== $row->sid && is_numeric( $row->sid ) && (int) $row->sid >= 0 && (int) $row->sid < $total ) {
+            $idx = (int) $row->sid;
+        } else {
+            $idx = -1;
+        }
+        if ( $idx >= 0 ) {
+            $counts[ $idx ]++;
+        }
+        $episodes[] = array( $id, $idx );
+    }
+
+    $list = array();
+    foreach ( $seasons as $i => $season ) {
+        $list[] = array(
+            'index' => $i,
+            'name'  => trim( (string) ( is_array( $season ) && isset( $season['name'] ) ? $season['name'] : '' ) ),
+            'count' => $counts[ $i ],
+        );
+    }
+
+    return new WP_REST_Response( array(
+        'status' => 'OK',
+        'data'   => array( 'seasons' => $list, 'episodes' => $episodes ),
+    ), 200 );
+}
+
+/* ─────────────────────────── Delete an empty season (1.28.0) ──────────────── */
+
+add_action( 'rest_api_init', function () {
+    register_rest_route( 'wp/v2/web', 'tv-show-seasons/delete', array(
+        'methods'             => 'POST',
+        'callback'            => 'ams_afa_delete_tv_show_season',
+        // Whoever may edit the show (edit_post maps to its type's caps). Runs
+        // as the X-AMS-Token user via determine_current_user.
+        'permission_callback' => function ( $request ) {
+            $show = (int) $request->get_param( 'tv_show' );
+            return $show > 0 && current_user_can( 'edit_post', $show );
+        },
+        'args'                => array(
+            'tv_show' => array( 'required' => true ),
+            'index'   => array( 'required' => true ),
+            'name'    => array( 'required' => true ),
+        ),
+    ) );
+} );
+
+/**
+ * Remove ONE EMPTY season from a show's `_seasons`. The name must match the
+ * season at that index (the list may have changed in wp-admin since the
+ * dashboard read it). Refused (409) while any episode still sits in it:
+ *   - its own list holds an episode that exists and isn't trashed, or
+ *   - an episode of the show filed in no list points at it by
+ *     `_tv_show_season_id` (the seasons endpoint shows those there too).
+ * Ids of deleted / trashed posts left in its list don't count.
+ * Later seasons move up one place: listed episodes are re-pointed by
+ * ams_afa_repoint_season_ids, unlisted ones that pointed past it step down.
+ */
+function ams_afa_delete_tv_show_season( WP_REST_Request $request ) {
+    global $wpdb;
+    $show  = (int) $request->get_param( 'tv_show' );
+    $index = (int) $request->get_param( 'index' );
+    $name  = trim( (string) $request->get_param( 'name' ) );
+
+    if ( 'tv_show' !== get_post_type( $show ) ) {
+        return new WP_REST_Response( array( 'status' => 'NOT_FOUND', 'message' => 'That show does not exist.' ), 404 );
+    }
+    $seasons = maybe_unserialize( get_post_meta( $show, '_seasons', true ) );
+    $seasons = is_array( $seasons ) ? array_values( $seasons ) : array();
+    if ( ! isset( $seasons[ $index ] ) || trim( (string) ( isset( $seasons[ $index ]['name'] ) ? $seasons[ $index ]['name'] : '' ) ) !== $name ) {
+        return new WP_REST_Response( array( 'status' => 'CHANGED', 'message' => 'The seasons changed in WordPress since this page loaded. Reload and try again.' ), 409 );
+    }
+
+    // Still holding a real episode?
+    $listed = ( is_array( $seasons[ $index ] ) && isset( $seasons[ $index ]['episodes'] ) && is_array( $seasons[ $index ]['episodes'] ) ) ? $seasons[ $index ]['episodes'] : array();
+    foreach ( $listed as $eid ) {
+        $st = get_post_status( (int) $eid );
+        if ( $st && 'trash' !== $st && 'episode' === get_post_type( (int) $eid ) ) {
+            return new WP_REST_Response( array( 'status' => 'NOT_EMPTY', 'message' => 'This season still has episodes. Move them to another season first.' ), 409 );
+        }
+    }
+    $member = array();
+    foreach ( $seasons as $i => $season ) {
+        if ( $i === $index ) {
+            continue;
+        }
+        foreach ( ( is_array( $season ) && isset( $season['episodes'] ) && is_array( $season['episodes'] ) ) ? $season['episodes'] : array() as $eid ) {
+            $member[ (int) $eid ] = true;
+        }
+    }
+    $rows = $wpdb->get_results( $wpdb->prepare(
+        "SELECT p.ID, sid.meta_value AS sid
+         FROM {$wpdb->posts} p
+         INNER JOIN {$wpdb->postmeta} sh ON sh.post_id = p.ID AND sh.meta_key = '_tv_show_id' AND sh.meta_value = %s
+         LEFT JOIN {$wpdb->postmeta} sid ON sid.post_id = p.ID AND sid.meta_key = '_tv_show_season_id'
+         WHERE p.post_type = 'episode' AND p.post_status NOT IN ('trash','auto-draft','inherit')",
+        (string) $show
+    ) );
+    $unlisted_after = array();
+    foreach ( (array) $rows as $row ) {
+        $id = (int) $row->ID;
+        if ( isset( $member[ $id ] ) || null === $row->sid || '' === $row->sid || ! is_numeric( $row->sid ) ) {
+            continue;
+        }
+        $sid = (int) $row->sid;
+        if ( $sid === $index ) {
+            return new WP_REST_Response( array( 'status' => 'NOT_EMPTY', 'message' => 'An episode still points at this season. Move it to another season first.' ), 409 );
+        }
+        if ( $sid > $index ) {
+            $unlisted_after[] = $id;
+        }
+    }
+
+    array_splice( $seasons, $index, 1 );
+    $seasons = ams_afa_normalize_seasons( $seasons );
+    update_post_meta( $show, '_seasons', $seasons );
+    ams_afa_repoint_season_ids( $seasons );
+    foreach ( array_unique( $unlisted_after ) as $id ) {
+        update_post_meta( $id, '_tv_show_season_id', max( 0, (int) get_post_meta( $id, '_tv_show_season_id', true ) - 1 ) );
+    }
+
+    return new WP_REST_Response( array( 'status' => 'OK', 'data' => array( 'seasons' => count( $seasons ) ) ), 200 );
+}
+
 /* ─────────────────────────── Episode detail ───────────────────────────────── */
 
 /**
@@ -416,25 +695,27 @@ function ams_afa_season_name( $tv_show_id, $index ) {
  * work; the next sync simply reconciles them.
  */
 
-/** "S2:E8" → array( 2, 8 ). Tolerates spacing/case; a bare number means
- *  season 1; unparseable → array( 0, 0 ). */
+/** "S2:E8" → array( 2, 8 ). The season is the number after the S, the episode
+ *  the LAST number, so Daily Feed's "S2:26:E555" (26 = the year) is 2 / 555,
+ *  not 2 / 26 (1.26.0). Tolerates spacing/case; a bare number means season 1;
+ *  unparseable → array( 0, 0 ). */
 function ams_afa_label_numbers( $label ) {
     $label = (string) $label;
-    if ( preg_match( '/S\s*(\d+)\s*:\s*E\s*(\d+)/i', $label, $m ) ) {
-        return array( (int) $m[1], (int) $m[2] );
+    preg_match_all( '/\d+/', $label, $m );
+    $nums = array_map( 'intval', $m[0] );
+    if ( count( $nums ) >= 2 ) {
+        $season = preg_match( '/S\s*0*(\d+)/i', $label, $s ) ? (int) $s[1] : $nums[0];
+        return array( $season, (int) end( $nums ) );
     }
-    if ( preg_match( '/(\d+)\D+(\d+)/', $label, $m ) ) {
-        return array( (int) $m[1], (int) $m[2] );
-    }
-    if ( preg_match( '/(\d+)/', $label, $m ) ) {
-        return array( 1, (int) $m[1] );
+    if ( 1 === count( $nums ) ) {
+        return array( 1, $nums[0] );
     }
     return array( 0, 0 );
 }
 
 /** First number in a season NAME — Arabic or Khmer digits ("រដូវកាលទី ២" → 2);
- *  $fallback when the name carries none. */
-function ams_afa_number_from_name( $name, $fallback ) {
+ *  null when the name carries none (Daily Feed's month names: "មករា"). */
+function ams_afa_name_digit( $name ) {
     $name = strtr( (string) $name, array(
         '០' => '0', '១' => '1', '២' => '2', '៣' => '3', '៤' => '4',
         '៥' => '5', '៦' => '6', '៧' => '7', '៨' => '8', '៩' => '9',
@@ -442,7 +723,13 @@ function ams_afa_number_from_name( $name, $fallback ) {
     if ( preg_match( '/(\d+)/', $name, $m ) ) {
         return (int) $m[1];
     }
-    return (int) $fallback;
+    return null;
+}
+
+/** ams_afa_name_digit, or $fallback when the name carries no number. */
+function ams_afa_number_from_name( $name, $fallback ) {
+    $n = ams_afa_name_digit( $name );
+    return null === $n ? (int) $fallback : $n;
 }
 
 /** 2 → "២" — new seasons are named in the site's own convention. */
@@ -454,11 +741,42 @@ function ams_afa_khmer_digits( $n ) {
 }
 
 /**
+ * The shape MasVideos needs back (1.25.1): a plain list, every season with an
+ * int `position` (its index; MasVideos array_multisorts on it and PHP 8 throws
+ * when any season lacks one) and an int `image_id`. Values only, never order:
+ * the caller has already put the seasons in the order it wants.
+ */
+function ams_afa_normalize_seasons( $seasons ) {
+    if ( ! is_array( $seasons ) ) {
+        return array();
+    }
+    $seasons = array_values( $seasons );
+    foreach ( $seasons as $i => $season ) {
+        if ( ! is_array( $season ) ) {
+            continue;
+        }
+        $seasons[ $i ]['position'] = $i;
+        $seasons[ $i ]['image_id'] = isset( $season['image_id'] ) ? (int) $season['image_id'] : 0;
+    }
+    return $seasons;
+}
+
+/**
  * Reconcile one episode into (or out of) its show's `_seasons` repeater.
  * $remove_only is the trash/delete path: take it out of every season, touch
  * nothing else.
+ *
+ * $wanted (1.26.0) is the season the dashboard's episode dialog PICKED from
+ * the show's real season list: array( 'index' => int, 'name' => string ), or
+ * 'new' for a new season at the end. The name guards against the list having
+ * been re-ordered in wp-admin since the dashboard read it. Without it (older
+ * dashboards, other REST writers) the season comes from the label as before,
+ * but only by a number that is really IN a season name: Daily Feed's seasons
+ * are month names with no number, and the old index+1 fallback filed every
+ * "S2" episode under February. With no such match an episode already filed
+ * stays where it is.
  */
-function ams_afa_sync_show_seasons( $episode_id, $remove_only = false ) {
+function ams_afa_sync_show_seasons( $episode_id, $remove_only = false, $wanted = null ) {
     $episode_id = (int) $episode_id;
     $show_id    = (int) get_post_meta( $episode_id, '_tv_show_id', true );
     if ( $show_id <= 0 || 'tv_show' !== get_post_type( $show_id ) ) {
@@ -472,27 +790,17 @@ function ams_afa_sync_show_seasons( $episode_id, $remove_only = false ) {
     $before = $seasons;
 
     // 1. Remove the episode everywhere first — a label edit may have moved it
-    //    to another season, and re-adding below is what puts it back.
+    //    to another season, and re-adding below is what puts it back. Note
+    //    where it was, for the "stays where it is" case.
+    $current = null;
     foreach ( $seasons as $i => $season ) {
         $eps = ( isset( $season['episodes'] ) && is_array( $season['episodes'] ) ) ? array_map( 'intval', $season['episodes'] ) : array();
+        if ( null === $current && in_array( $episode_id, $eps, true ) ) {
+            $current = $i;
+        }
         $seasons[ $i ]['episodes'] = array_values( array_filter( $eps, function ( $e ) use ( $episode_id ) {
             return $e > 0 && $e !== $episode_id;
         } ) );
-    }
-
-    // MasVideos_TV_Show::set_seasons() runs `array_multisort(array_column(
-    // $seasons, 'position'), SORT_ASC, $seasons)` on EVERY read of the show
-    // (wp-admin's TV Shows list included) and fatals with "Array sizes are
-    // inconsistent" the moment any entry lacks a `position` key — array_column
-    // silently drops that entry instead of padding it, so the plucked column
-    // comes back shorter than $seasons. The new-season branch below never set
-    // one. Backfill here, unconditionally, so a show already carrying that gap
-    // self-heals on its very next trash/create/update instead of needing a
-    // separate repair pass.
-    foreach ( $seasons as $i => $season ) {
-        if ( ! isset( $season['position'] ) ) {
-            $seasons[ $i ]['position'] = $i;
-        }
     }
 
     if ( ! $remove_only ) {
@@ -501,20 +809,64 @@ function ams_afa_sync_show_seasons( $episode_id, $remove_only = false ) {
             $season_no = 1;
         }
 
-        // 2. The season the label names, matched by the number IN its name (so
-        //    "រដូវកាលទី ២", "Season 2" and "S2" all answer to season 2);
-        //    created in the site's Khmer naming when it doesn't exist yet.
-        $target = null;
-        foreach ( $seasons as $i => $season ) {
-            if ( ams_afa_number_from_name( isset( $season['name'] ) ? $season['name'] : '', $i + 1 ) === $season_no ) {
-                $target = $i;
-                break;
+        // 2a. The season the dialog picked (1.26.0): by index when the name
+        //     there still matches, else by name; 'new' appends one below.
+        $target     = null;
+        $create_new = ( 'new' === $wanted );
+        if ( is_array( $wanted ) ) {
+            $wi = (int) $wanted['index'];
+            $wn = (string) $wanted['name'];
+            if ( isset( $seasons[ $wi ] ) && trim( (string) ( isset( $seasons[ $wi ]['name'] ) ? $seasons[ $wi ]['name'] : '' ) ) === trim( $wn ) ) {
+                $target = $wi;
+            } else {
+                foreach ( $seasons as $i => $season ) {
+                    if ( trim( (string) ( isset( $season['name'] ) ? $season['name'] : '' ) ) === trim( $wn ) ) {
+                        $target = $i;
+                        break;
+                    }
+                }
             }
+        }
+
+        // 2b. No pick: the season the label names, matched by a number really
+        //     IN its name (so "រដូវកាលទី ២", "Season 2" and "S2" all answer to
+        //     season 2). No such season: an episode already filed stays put;
+        //     a new one goes to the season at that position (the pre-1.26.0
+        //     rule), or a new season in the site's Khmer naming.
+        if ( null === $target && ! $create_new ) {
+            foreach ( $seasons as $i => $season ) {
+                if ( ams_afa_name_digit( isset( $season['name'] ) ? $season['name'] : '' ) === $season_no ) {
+                    $target = $i;
+                    break;
+                }
+            }
+            if ( null === $target && null !== $current ) {
+                $target = $current;
+            }
+            if ( null === $target ) {
+                foreach ( $seasons as $i => $season ) {
+                    if ( ams_afa_number_from_name( isset( $season['name'] ) ? $season['name'] : '', $i + 1 ) === $season_no ) {
+                        $target = $i;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // A new season is numbered one past the highest there is (by the
+        // number in each name, else its position), so the dashboard can
+        // predict the label it writes.
+        if ( null === $target && $create_new ) {
+            $top = 0;
+            foreach ( $seasons as $i => $season ) {
+                $top = max( $top, ams_afa_number_from_name( isset( $season['name'] ) ? $season['name'] : '', $i + 1 ) );
+            }
+            $season_no = $top + 1;
         }
         if ( null === $target ) {
             $seasons[] = array(
                 'name'        => 'រដូវកាលទី ' . ams_afa_khmer_digits( $season_no ),
-                'image_id'    => '',
+                'image_id'    => 0,
                 'episodes'    => array(),
                 'year'        => '',
                 'description' => '',
@@ -523,15 +875,18 @@ function ams_afa_sync_show_seasons( $episode_id, $remove_only = false ) {
             $target = count( $seasons ) - 1;
         }
 
-        // 3. Insert, kept sorted by episode number (ties by post id, so the
-        //    order is at least stable when labels are missing or duplicated).
+        // 3. Insert, kept sorted by the label's season then episode number
+        //    (1.26.0: a Daily Feed month holds "S1:E76" and "S2:E16" side by
+        //    side, so the episode number alone mixed them). Ties by post id,
+        //    so the order is at least stable when labels are missing or
+        //    duplicated.
         $eps   = $seasons[ $target ]['episodes'];
         $eps[] = $episode_id;
         $eps   = array_values( array_unique( $eps ) );
         $keys  = array();
         foreach ( $eps as $eid ) {
-            list( , $n )  = ams_afa_label_numbers( get_post_meta( $eid, '_episode_number', true ) );
-            $keys[ $eid ] = $n > 0 ? $n : PHP_INT_MAX;
+            list( $s, $n ) = ams_afa_label_numbers( get_post_meta( $eid, '_episode_number', true ) );
+            $keys[ $eid ]  = $n > 0 ? $s * 1000000 + $n : PHP_INT_MAX;
         }
         usort( $eps, function ( $a, $b ) use ( $keys ) {
             return $keys[ $a ] === $keys[ $b ] ? $a - $b : $keys[ $a ] - $keys[ $b ];
@@ -547,52 +902,34 @@ function ams_afa_sync_show_seasons( $episode_id, $remove_only = false ) {
             return $order[ $a ] === $order[ $b ] ? $a - $b : $order[ $a ] - $order[ $b ];
         } );
         $seasons = array_values( $seasons );
-
-        // Keep `position` (see the backfill above) true to this reorder — MasVideos
-        // re-sorts by it on every read, so a stale value here would fight this
-        // function's own season-number ordering the next time the show loads.
-        foreach ( $seasons as $i => $season ) {
-            $seasons[ $i ]['position'] = $i;
-        }
     }
 
+    $seasons = ams_afa_normalize_seasons( $seasons );
     if ( $seasons !== $before ) {
         update_post_meta( $show_id, '_seasons', $seasons );
-    }
-
-    // Removing an episode cannot add, remove or reorder seasons, so every
-    // remaining episode's season ARRAY INDEX is unchanged. The old path still
-    // walked the whole show and repaired historical index drift here; on a
-    // 100+ episode show that unrelated work could keep wp_trash_post running
-    // beyond the dashboard's deadline. Full reconciliation still happens on
-    // create/update below, where seasons really can move.
-    if ( $remove_only ) {
-        return;
     }
 
     // 5. Every listed episode's `_tv_show_season_id` must equal its season's
     //    CURRENT index — creating or re-ordering seasons shifts the indexes of
     //    everyone else's episodes too, and the episode page prints its season
-    //    name through this index. Writes only on drift, so the common case is
-    //    all no-ops.
-    //
-    // Prime the meta cache for every episode in ONE query first — otherwise
-    // each get_post_meta() below is a separate uncached lookup, and on a
-    // 100-episode show that's up to 100 sequential round trips just to find
-    // the (usually zero) episodes that actually need the update.
-    $all_episode_ids = array();
-    foreach ( $seasons as $season ) {
-        foreach ( $season['episodes'] as $eid ) {
-            $all_episode_ids[] = (int) $eid;
-        }
-    }
-    if ( $all_episode_ids ) {
-        update_meta_cache( 'post', $all_episode_ids );
-    }
+    //    name through this index.
+    ams_afa_repoint_season_ids( $seasons );
+}
 
+/** Each listed episode's `_tv_show_season_id` = its season's index. Writes
+ *  only on drift, so the common case is all no-ops. */
+function ams_afa_repoint_season_ids( $seasons ) {
     foreach ( $seasons as $i => $season ) {
-        foreach ( $season['episodes'] as $eid ) {
-            if ( (int) get_post_meta( $eid, '_tv_show_season_id', true ) !== $i ) {
+        $eps = ( is_array( $season ) && isset( $season['episodes'] ) && is_array( $season['episodes'] ) ) ? $season['episodes'] : array();
+        foreach ( $eps as $eid ) {
+            $eid = (int) $eid;
+            if ( $eid <= 0 ) {
+                continue;
+            }
+            // A MISSING row reads back as '' (int 0), which used to look "in
+            // sync" for the first season and was never written (1.25.2).
+            $raw = get_post_meta( $eid, '_tv_show_season_id', true );
+            if ( '' === $raw || (int) $raw !== $i ) {
                 update_post_meta( $eid, '_tv_show_season_id', $i );
             }
         }
@@ -602,11 +939,117 @@ function ams_afa_sync_show_seasons( $episode_id, $remove_only = false ) {
 // After a REST create/update has fully landed (post + meta — this hook exists
 // precisely because meta is written after the insert). Covers the dashboard's
 // episode dialog; wp-admin's own metabox writes `_seasons` itself.
-add_action( 'rest_after_insert_episode', function ( $post ) {
-    if ( $post instanceof WP_Post && 'publish' === $post->post_status ) {
-        ams_afa_sync_show_seasons( $post->ID );
+/**
+ * One-time repair (1.25.1) of shows the pre-1.25.1 sync saved with a season
+ * that has no `position` — each of them crashes on load under PHP 8 (see the
+ * header). Runs once per site on the first request after the update: one
+ * SELECT over tv_show `_seasons` rows (26 on infotainment), writes ONLY the
+ * shows that need it, records which in the option, and empties AMS Cache once
+ * so program pages cached while broken are rebuilt.
+ */
+add_action( 'init', function () {
+    if ( get_option( 'ams_afa_seasons_repaired' ) ) {
+        return;
     }
-}, 20, 1 );
+    global $wpdb;
+    $rows = $wpdb->get_results(
+        "SELECT pm.post_id, pm.meta_value FROM {$wpdb->postmeta} pm
+         JOIN {$wpdb->posts} p ON p.ID = pm.post_id
+         WHERE pm.meta_key = '_seasons' AND p.post_type = 'tv_show'"
+    );
+    $fixed = array();
+    foreach ( (array) $rows as $row ) {
+        $seasons = maybe_unserialize( $row->meta_value );
+        if ( ! is_array( $seasons ) ) {
+            continue;
+        }
+        $needs = false;
+        foreach ( $seasons as $season ) {
+            if ( is_array( $season ) && ! isset( $season['position'] ) ) {
+                $needs = true;
+                break;
+            }
+        }
+        if ( ! $needs ) {
+            continue;
+        }
+        update_post_meta( (int) $row->post_id, '_seasons', ams_afa_normalize_seasons( $seasons ) );
+        $fixed[] = (int) $row->post_id;
+    }
+    update_option( 'ams_afa_seasons_repaired', array( 'at' => gmdate( 'c' ), 'shows' => $fixed ), false );
+    if ( $fixed ) {
+        error_log( '[ams-afa] 1.25.1 season repair: ' . implode( ',', $fixed ) );
+        if ( function_exists( 'ams_afa_flush_all_cache' ) ) {
+            ams_afa_flush_all_cache();
+        }
+    }
+}, 99 );
+
+/**
+ * One-time repair (1.25.2): episodes listed in a show's `_seasons` that have NO
+ * `_tv_show_season_id` row get one (their season's index). Existing rows are
+ * never changed. Same once-per-site pattern as the 1.25.1 repair above.
+ */
+add_action( 'init', function () {
+    if ( get_option( 'ams_afa_season_ids_repaired' ) ) {
+        return;
+    }
+    global $wpdb;
+    $rows = $wpdb->get_results(
+        "SELECT pm.post_id, pm.meta_value FROM {$wpdb->postmeta} pm
+         JOIN {$wpdb->posts} p ON p.ID = pm.post_id
+         WHERE pm.meta_key = '_seasons' AND p.post_type = 'tv_show'"
+    );
+    $added = array();
+    foreach ( (array) $rows as $row ) {
+        $seasons = maybe_unserialize( $row->meta_value );
+        if ( ! is_array( $seasons ) ) {
+            continue;
+        }
+        foreach ( array_values( $seasons ) as $i => $season ) {
+            if ( ! is_array( $season ) || empty( $season['episodes'] ) || ! is_array( $season['episodes'] ) ) {
+                continue;
+            }
+            foreach ( $season['episodes'] as $eid ) {
+                $eid = (int) $eid;
+                if ( $eid > 0 && 'episode' === get_post_type( $eid ) && ! metadata_exists( 'post', $eid, '_tv_show_season_id' ) ) {
+                    add_post_meta( $eid, '_tv_show_season_id', $i, true );
+                    $added[] = $eid;
+                }
+            }
+        }
+    }
+    update_option( 'ams_afa_season_ids_repaired', array( 'at' => gmdate( 'c' ), 'episodes' => $added ), false );
+    if ( $added ) {
+        error_log( '[ams-afa] 1.25.2 season-id repair: ' . implode( ',', $added ) );
+        if ( function_exists( 'ams_afa_flush_all_cache' ) ) {
+            ams_afa_flush_all_cache();
+        }
+    }
+}, 100 );
+
+add_action( 'rest_after_insert_episode', function ( $post, $request = null ) {
+    if ( $post instanceof WP_Post && 'publish' === $post->post_status ) {
+        ams_afa_sync_show_seasons( $post->ID, false, ams_afa_wanted_season( $request ) );
+    }
+}, 20, 2 );
+
+/** The dashboard's season pick from the episode write's body (1.26.0):
+ *  `ams_season: { index, name }` or `ams_season: "new"`; null when absent.
+ *  Core ignores body fields it has no schema for, so it rides along. */
+function ams_afa_wanted_season( $request ) {
+    if ( ! ( $request instanceof WP_REST_Request ) ) {
+        return null;
+    }
+    $raw = $request->get_param( 'ams_season' );
+    if ( 'new' === $raw ) {
+        return 'new';
+    }
+    if ( is_array( $raw ) && isset( $raw['index'], $raw['name'] ) && is_numeric( $raw['index'] ) && (int) $raw['index'] >= 0 ) {
+        return array( 'index' => (int) $raw['index'], 'name' => (string) $raw['name'] );
+    }
+    return null;
+}
 
 // Leaving the site: out of the repeater, whichever door — dashboard trash,
 // wp-admin trash, or a straight force-delete.
@@ -628,138 +1071,6 @@ add_action( 'untrashed_post', function ( $post_id ) {
         ams_afa_sync_show_seasons( $post_id );
     }
 }, 10, 1 );
-
-/**
- * Read-only: does the episode's stored `_tv_show_season_id` match where it
- * actually sits in its show's `_seasons` repeater right now? Does NOT run the
- * reconcile itself — just two get_post_meta() reads and a scan of the
- * (already loaded) seasons array. Shared by the explicit `episode/sync`
- * endpoint below (which reconciles first, then calls this to verify) and the
- * `rest_prepare_episode` piggyback (which trusts the reconcile that
- * `rest_after_insert_episode` already ran earlier in the very same request).
- */
-function ams_afa_episode_season_status( $episode_id ) {
-    $show_id = (int) get_post_meta( $episode_id, '_tv_show_id', true );
-    $seasons = maybe_unserialize( get_post_meta( $show_id, '_seasons', true ) );
-    $found   = null;
-    if ( is_array( $seasons ) ) {
-        foreach ( $seasons as $index => $season ) {
-            $episodes = isset( $season['episodes'] ) && is_array( $season['episodes'] )
-                ? array_map( 'intval', $season['episodes'] )
-                : array();
-            if ( in_array( $episode_id, $episodes, true ) ) {
-                $found = (int) $index;
-                break;
-            }
-        }
-    }
-    $stored_index = (int) get_post_meta( $episode_id, '_tv_show_season_id', true );
-    return array(
-        'show_id'      => $show_id,
-        'season_index' => $found,
-        'synced'       => ( null !== $found && $stored_index === $found ),
-    );
-}
-
-/**
- * POST /wp-json/wp/v2/web/episode/sync  { episode_id }
- *
- * Re-run and VERIFY the episode → show `_seasons` reconciliation. The normal
- * rest_after_insert_episode hook remains the first line of defence; this route
- * gives the dashboard a separate, observable repair step when another live
- * callback prevents that hook from completing. It is intentionally one
- * episode at a time and capability-gated to the episode being repaired.
- *
- * The dashboard only reaches this route as a FALLBACK — the common path reads
- * the same verification off the create/update response itself (see the
- * `rest_prepare_episode` filter below) and skips this call.
- */
-add_action( 'rest_api_init', function () {
-    register_rest_route( 'wp/v2/web', 'episode/sync', array(
-        'methods'             => WP_REST_Server::CREATABLE,
-        'permission_callback' => function ( $request ) {
-            $episode_id = (int) $request->get_param( 'episode_id' );
-            return $episode_id > 0 && current_user_can( 'edit_post', $episode_id );
-        },
-        'callback'            => function ( $request ) {
-            $episode_id = (int) $request->get_param( 'episode_id' );
-            if ( 'episode' !== get_post_type( $episode_id ) ) {
-                return new WP_REST_Response( array(
-                    'status'  => 'ERROR',
-                    'message' => 'Episode not found.',
-                ), 200 );
-            }
-            if ( 'publish' !== get_post_status( $episode_id ) ) {
-                return new WP_REST_Response( array(
-                    'status'  => 'ERROR',
-                    'message' => 'Only published episodes can be added to seasons.',
-                ), 200 );
-            }
-
-            ams_afa_sync_show_seasons( $episode_id );
-            $status = ams_afa_episode_season_status( $episode_id );
-
-            if ( ! $status['synced'] ) {
-                error_log( sprintf(
-                    '[ams-afa] episode season sync failed: episode=%d show=%d found=%s stored_index=%d',
-                    $episode_id,
-                    $status['show_id'],
-                    null === $status['season_index'] ? 'no' : (string) $status['season_index'],
-                    (int) get_post_meta( $episode_id, '_tv_show_season_id', true )
-                ) );
-                return new WP_REST_Response( array(
-                    'status'  => 'ERROR',
-                    'message' => 'The episode was saved but could not be attached to its season.',
-                ), 200 );
-            }
-
-            return new WP_REST_Response( array(
-                'status' => 'OK',
-                'data'   => array(
-                    'episode_id'   => $episode_id,
-                    'show_id'      => $status['show_id'],
-                    'season_index' => $status['season_index'],
-                ),
-            ), 200 );
-        },
-        'args'                => array(
-            'episode_id' => array(
-                'required'          => true,
-                'type'              => 'integer',
-                'sanitize_callback' => 'absint',
-            ),
-        ),
-    ) );
-} );
-
-/**
- * Piggyback the season-sync verification onto the episode create/update
- * response itself, so the dashboard doesn't have to make a second HTTP
- * round trip (`web/episode/sync`, above) just to read back what
- * `rest_after_insert_episode` already did moments earlier in this same
- * request. GET requests are untouched — this only runs on the write verbs,
- * and only once the post is at all published (a draft has no season to sit
- * in). Every WordPress REST call here costs a fixed ~4s bootstrap no matter
- * how small the query, so cutting a whole call is worth far more than the
- * two extra get_post_meta() reads this adds to the write it rides along with.
- */
-add_filter( 'rest_prepare_episode', function ( $response, $post, $request ) {
-    if ( ! in_array( $request->get_method(), array( 'POST', 'PUT', 'PATCH' ), true ) ) {
-        return $response;
-    }
-    if ( ! ( $post instanceof WP_Post ) || 'publish' !== $post->post_status ) {
-        return $response;
-    }
-
-    $status = ams_afa_episode_season_status( $post->ID );
-    $data   = $response->get_data();
-    $data['ams_season_sync'] = array(
-        'status'       => $status['synced'] ? 'OK' : 'ERROR',
-        'season_index' => $status['season_index'],
-    );
-    $response->set_data( $data );
-    return $response;
-}, 10, 3 );
 
 /**
  * GET /wp-json/wp/v2/web/episode?id=<id>
@@ -1236,10 +1547,9 @@ add_action( 'rest_api_init', function () {
 
 /**
  * POST /wp-json/wp/v2/web/post-placeholder — WordPress's own empty placeholder
- * for a new article, created the moment the dashboard's editor opens
- * (1.25.0; ported from infotainment's afa 1.24.0, S59).
+ * for a new article, created the moment the dashboard's editor opens (1.24.0).
  *
- * WHY. Until 1.25.0 the dashboard created a new article on its FIRST autosave,
+ * WHY. Until 1.24.0 the dashboard created a new article on its FIRST autosave,
  * a minute after the writer started typing, and learned the article's id from
  * that one response. A response that never arrived — the dashboard cuts every
  * call at 30 s, or the tab was closed or refreshed mid-write — left WordPress
@@ -1265,9 +1575,7 @@ add_action( 'rest_api_init', function () {
  * read publish/future/draft/pending only, core's list tables hide internal
  * statuses, and the public site never sees it. The editor's first real save
  * turns it into a `draft` (or publishes it) through core's ordinary update
- * route — the placeholder itself is never written by this plugin. (Through
- * 1.25.0 the X-AMS-Category-Permalink hook also ran on that update; since
- * 1.26.0 the AMS Permalink plugin writes the address instead.)
+ * route — the placeholder itself is never written by this plugin.
  */
 function ams_afa_create_post_placeholder( $request ) {
     if ( ! function_exists( 'get_default_post_to_edit' ) ) {
@@ -1909,6 +2217,98 @@ add_action( 'rest_api_init', function () {
     }, 10, 1 );
 }, 5 );
 
+/* ─────────── POST /wp-json/wp/v2/web/cache/flush  (dashboard Menus → AMS Cache) ─── */
+
+/**
+ * 1.25.0. A menu edit made from the dashboard (core REST menu-items) changed
+ * the program strip in the header of EVERY page of the WordPress site, and
+ * nothing told AMS Cache, so the site kept serving the old strip until each
+ * page's copy expired, or until someone pressed "Clear Cache" in wp-admin
+ * (owner report 2026-11-11). A targeted purge cannot help: every page carries
+ * the strip. This empties the whole store, exactly what that button does,
+ * through the same ams_afa_flush_all_cache() the AMS_AFA_CACHE_FLUSH_ALL lever
+ * uses. The dashboard calls it once per menu change, after its reply.
+ */
+add_action( 'rest_api_init', function () {
+    register_rest_route( 'wp/v2/web', 'cache/flush', array(
+        'methods'             => 'POST',
+        'callback'            => function () {
+            if ( ! function_exists( 'scm_driver_factory' ) ) {
+                return new WP_REST_Response( array( 'status' => 'SKIPPED', 'message' => 'AMS Cache is not active', 'data' => array( 'flushed' => false ) ), 200 );
+            }
+            if ( 'enable' !== get_option( 'scm_option_caching_status', 'disable' ) ) {
+                return new WP_REST_Response( array( 'status' => 'SKIPPED', 'message' => 'AMS Cache page caching is disabled', 'data' => array( 'flushed' => false ) ), 200 );
+            }
+            $flushed = ams_afa_flush_all_cache();
+            return new WP_REST_Response( array(
+                'status' => $flushed ? 'OK' : 'ERROR',
+                'data'   => array( 'flushed' => $flushed ),
+            ), 200 );
+        },
+        // Whoever may edit the menu may clear what the menu edit left stale.
+        'permission_callback' => function () {
+            return current_user_can( 'edit_theme_options' );
+        },
+    ) );
+} );
+
+/* ─────────── Program address on dashboard saves  (movie → program/<slug>) ─── */
+
+/**
+ * 1.25.0. Every program made in wp-admin has a Custom Permalinks address
+ * under /program/ (post meta `custom_permalink`, e.g. `program/vanna-yeatra`,
+ * `program/digital/daily-feed`), typed by hand in its Custom Permalinks box.
+ * A program created from the DASHBOARD never got one, so WordPress served it
+ * at its built-in /movie/<slug>/ (measured 2026-11-11: /movie/soth-kimleng/,
+ * with /program/soth-kimleng/ 301-guessing its way there). The Next site
+ * already routes every program at /program/<slug>.
+ *
+ * So: after a core-REST write of a `movie` (rest_after_insert_movie fires
+ * only for REST, never for a wp-admin save, where the editor types the
+ * address), if the program has NO address yet and a Latin slug, write
+ * `program/<slug>` (the majority spelling, no trailing slash). Never touches
+ * an address that exists, so a hand-typed one always wins; skips a slug whose
+ * address another post already holds. A save of an older dashboard program
+ * (soth-kimleng) fills its address in the same way.
+ *
+ * Custom Permalinks memoises "which post owns this path" in the object cache
+ * (`cp$_<path with - for />_#cp`, group custom_permalinks, the same key AMS
+ * Permalink clears); a path asked for before it existed may be remembered as
+ * nobody's, so both spellings are cleared.
+ */
+add_action( 'rest_after_insert_movie', 'ams_afa_program_address', 20, 1 );
+
+function ams_afa_program_address( $post ) {
+    global $wpdb;
+    if ( ! $post instanceof WP_Post || 'movie' !== $post->post_type ) {
+        return;
+    }
+    if ( '' !== trim( (string) get_post_meta( $post->ID, 'custom_permalink', true ) ) ) {
+        return; // An address exists (typed, or written here before): leave it.
+    }
+    $slug = (string) $post->post_name;
+    if ( ! preg_match( '/^[a-z0-9][a-z0-9-]*$/', $slug ) ) {
+        return; // Draft without a slug yet, or a percent-encoded Khmer one.
+    }
+    $address = 'program/' . $slug;
+    $taken   = $wpdb->get_var(
+        $wpdb->prepare(
+            "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = 'custom_permalink' AND meta_value IN (%s, %s) AND post_id <> %d LIMIT 1",
+            $address,
+            $address . '/',
+            $post->ID
+        )
+    );
+    if ( $taken ) {
+        error_log( '[ams-afa] program address ' . $address . ' already belongs to post ' . $taken . '; movie ' . $post->ID . ' keeps /movie/' );
+        return;
+    }
+    update_post_meta( $post->ID, 'custom_permalink', $address );
+    foreach ( array( $address, $address . '/' ) as $path ) {
+        wp_cache_delete( 'cp$_' . str_replace( '/', '-', $path ) . '_#cp', 'custom_permalinks' );
+    }
+}
+
 /* ─────────── POST /wp-json/wp/v2/web/cache/purge  (dashboard → AMS Cache) ─── */
 
 add_action( 'rest_api_init', function () {
@@ -2126,17 +2526,24 @@ function ams_afa_cache_purge( WP_REST_Request $req ) {
 }
 
 /**
+ * The pages a post can appear on BY RELATIONSHIP, deduped by cache path: the
+ * homepage, the post's own page, and — for an article — every category it sits
+ * in plus that category's ancestors (WP archives list descendants' posts too)
+ * and its tag archives; for a program/episode, the post type archive instead.
+ * The landing Pages, which appear by TEMPLATE rather than relationship, come
+ * from ams_afa_landing_page_targets() and are merged in by the endpoint.
+ */
+/**
  * The address a post has, or HAD, on the public site — whatever its status now.
  *
- * (Ported from infotainment's afa 1.23.0, 2026-09-16.) get_permalink() answers
- * `?p=<id>` for any status that is not publicly viewable
- * (wp_force_plain_post_permalink: draft, pending, future, trash…). The
- * dashboard calls the purge AFTER an unpublish, a reschedule or a trash, so by
- * then the post IS one of those — and `?p=<id>` normalises to the path "/",
- * i.e. the HOMEPAGE key. The article's own cached page, the one that now shows
- * a withdrawn article to the public, was never purged; it kept serving until
- * the 24 h TTL. (The 1.17.x "__trashed" fix only ever patched the trash case,
- * and only when the pretty link came back at all.)
+ * 1.23.0 (2026-09-16). get_permalink() answers `?p=<id>` for any status that is
+ * not publicly viewable (wp_force_plain_post_permalink: draft, pending, future,
+ * trash…). The dashboard calls the purge AFTER an unpublish, a reschedule or a
+ * trash, so by then the post IS one of those — and `?p=<id>` normalises to the
+ * path "/", i.e. the HOMEPAGE key. The article's own cached page, the one
+ * that now shows a withdrawn article to the public, was never purged; it kept
+ * serving until the 24 h TTL. (The 1.17.x "__trashed" fix below only ever
+ * patched the trash case, and only when the pretty link came back at all.)
  *
  * So the link is computed from a PUBLISHED copy of the post: same id, same
  * slug (minus wp_trash_post's "__trashed" suffix), same categories and date —
@@ -2156,14 +2563,6 @@ function ams_afa_live_permalink( $post ) {
     return is_string( $url ) ? $url : '';
 }
 
-/**
- * The pages a post can appear on BY RELATIONSHIP, deduped by cache path: the
- * homepage, the post's own page, and — for an article — every category it sits
- * in plus that category's ancestors (WP archives list descendants' posts too)
- * and its tag archives; for a program/episode, the post type archive instead.
- * The landing Pages, which appear by TEMPLATE rather than relationship, come
- * from ams_afa_landing_page_targets() and are merged in by the endpoint.
- */
 function ams_afa_cache_purge_targets( $post ) {
     $targets = array(
         array( 'url' => home_url( '/' ), 'label' => 'Homepage' ),
@@ -2359,7 +2758,7 @@ function ams_afa_revalidate_settings_page() {
                         <input type="url" id="ams-afa-reval-url" class="regular-text" style="width:480px"
                                name="<?php echo esc_attr( AMS_AFA_REVALIDATE_OPTION ); ?>[url]"
                                value="<?php echo esc_attr( $cfg['url'] ); ?>"
-                               placeholder="https://ams-infotainment-frontend.vercel.app/api/revalidate" />
+                               placeholder="https://ams-economy-frontend.vercel.app/api/revalidate" />
                         <p class="description">The frontend's <code>/api/revalidate</code> route.</p>
                     </td>
                 </tr>
@@ -2723,6 +3122,8 @@ register_deactivation_hook( __FILE__, function () {
         }
     }
     delete_option( 'ams_afa_program_caps_added' );
+    delete_option( 'ams_afa_seasons_repaired' ); // 1.25.1 one-time repair marker
+    delete_option( 'ams_afa_season_ids_repaired' ); // 1.25.2 one-time repair marker
 } );
 
 /* ──────────── Per-user login token  (POST /web/login, GET /web/me) ─────────── */

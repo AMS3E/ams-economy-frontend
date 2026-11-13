@@ -5,6 +5,31 @@ general one: Session 14 is the public menu, Session 15 the public fast read
 path, Session 20 the public site's article sliders. Entries are chronological,
 not split by area, because most of them touch both.
 
+## PORT (2026-11-13): infotainment's dashboard up to b8564a7 brought over
+
+Sessions 44+ of this repo live in `git log`, not here (this log was frozen at
+S43 when the repo was cloned). This entry only marks the big port.
+
+Economy now runs infotainment's dashboard as of infotainment b8564a7: the
+work-tool restyle, Khmer/English per person (`src/lib/i18n`), dashboard rework
+with long chart ranges, Profile, Docs (`/admin/docs`, the same project manual
+on all three sites), New program dialog, Menus program picker + item dialog,
+WordPress-driven seasons, Next 16.4.6, and older infotainment work this repo
+never got (S52 custom date range, S54 closing spacer and canvas styles).
+
+Kept from economy: its own post-template map (`article-template.ts`), the
+category-required save guard, `getValidatedSession` on /login and logout on
+401, sign-in error codes, categories in save results, the public site, the
+`expire: 0` revalidate. Brand: "AMS Economy", the favicon's red #B72C2C ->
+maroon #610C0C replaces infotainment's red -> plum. Changed on purpose:
+editor sheet 1024px -> infotainment's 768px; Menus/Users/Roles back in the
+sidebar (the 2026-09-01 rookie commit had hidden them).
+
+Plugins: ams-frontend-api is now infotainment's 1.28.0 (economy edition: own
+embed origins); ams-fast-api is infotainment's 1.12.1 with the `economy`
+CDN bucket. Both zips built in docs/wordpress/ (gitignored); upload them
+before testing the new dashboard.
+
 ## SESSION 43 (2026-08-25): picture applies on upload; every role shows; wp-admin shows the picture too; profile page full-width
 
 Owner's report, from the second machine right after pulling b52664f: (1) gave

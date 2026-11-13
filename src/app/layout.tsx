@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { Battambang } from "next/font/google";
-import Script from "next/script";
 import { SITE_DESCRIPTION, SITE_ICON_URL, SITE_NAME, SITE_URL } from "@/lib/site";
 import "./globals.css";
 
@@ -41,9 +40,11 @@ export const metadata: Metadata = {
 };
 
 // Applies the saved theme before first paint to avoid a flash of light theme.
-// "auto" follows the visitor's clock — dark 18:00–05:59 — and must stay in
-// step with ThemeToggle's autoIsDark().
-const themeInit = `try{var t=localStorage.getItem('ams-theme');var h=new Date().getHours();if(t==='dark'||(t==='auto'&&(h>=18||h<6))){document.documentElement.setAttribute('data-theme','dark');}}catch(e){}`;
+// Three stored modes: "light" (or nothing), "dark", and "system", which follows
+// the visitor's OS light/dark setting (2026-11-05; it used to be "auto", a
+// clock rule, and a stored "auto" is read as "system"). Must stay in step with
+// ThemeToggle and the admin's ThemeControl — all three write `ams-theme`.
+const themeInit = `try{var t=localStorage.getItem('ams-theme');if(t==='dark'||((t==='system'||t==='auto')&&window.matchMedia('(prefers-color-scheme: dark)').matches)){document.documentElement.setAttribute('data-theme','dark');}}catch(e){}`;
 
 // The root layout is intentionally thin: it owns only <html>/<body>, the font,
 // the theme-init script and global metadata. The public site's chrome (header,
@@ -62,9 +63,7 @@ export default function RootLayout({
       className={battambang.variable}
     >
       <body>
-        <Script id="theme-init" strategy="beforeInteractive">
-          {themeInit}
-        </Script>
+        <script dangerouslySetInnerHTML={{ __html: themeInit }} />
         {children}
       </body>
     </html>
